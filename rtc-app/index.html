@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Collab App</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f0f2f5; }
+        .container { display: flex; flex-direction: column; gap: 20px; }
+        .video-container { display: flex; gap: 20px; }
+        video { width: 45%; max-width: 400px; background: #222; border-radius: 8px; }
+        canvas { border: 2px solid #333; background: #fff; cursor: crosshair; }
+        .controls { margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+    <h2>Real-Time Video & Whiteboard Collaboration</h2>
+    
+    <div class="controls">
+        <input type="text" id="roomId" value="test-room" placeholder="Enter Room ID">
+        <button onclick="startCall()">Join & Start Call</button>
+    </div>
+
+    <div class="container">
+        <!-- Video Section -->
+        <div class="video-container">
+            <video id="localVideo" autoplay playsinline muted></video>
+            <video id="remoteVideo" autoplay playsinline></video>
+        </div>
+
+        <!-- Whiteboard Section -->
+        <h3>Whiteboard</h3>
+        <canvas id="whiteboard" width="600" height="400"></canvas>
+    </div>
+
+    <!-- Socket.io Client Library -->
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+        const roomId = document.getElementById('roomId').value;
+        
+        let localStream;
+        let peerConnection;
+        const canvas = document.getElementById('whiteboard');
+        const ctx = canvas.getContext('2d');
+        let drawing = false;
+
+        const config = {
+            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] // Free Google STUN Server
+        };
+
+        async function startCall() {
+            // 1. Media Stream (Camera & Mic) Get Karo
+            localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+            document.getElementById('localVideo').srcObject = localStream;
+
+            // Room Join Karo
+            socket.emit('join-room', roomId);
+
+            // Peer Connection Setup
+            peerConnection = new RTCPeerConnection(config);
+            
+            // Tracks Add Karo
+            localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+            // Remote Stream Receive Karo
+            peerConnection.ontrack = (event) => {
+                document.getElementById('remoteVideo').srcObject = event.streams[0];
+            };
+
+            // ICE Candidates Send Karo
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    socket.emit('ice-candidate', { roomId, candidate: event.candidate });
+                }
+            };
+        }
+
+        // WebRTC Signaling Handlers
+        socket.on('user-connected', async (userId) => {
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+            socket.emit('offer', { roomId, sdp: offer });
+        });
+
+        socket.on('offer', async (data) => {
+            await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+            const answer = await peerConnection.createAnswer();
+            await peerConnection.setLocalDescription(answer);
+            socket.emit('answer', { roomId, sdp: answer });
+        });
+
+        socket.on('answer', async (data) => {
+            await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+        });
+
+        socket.on('ice-candidate', async (data) => {
+            if (data.candidate) {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+            }
+        });
+
+        // --- Whiteboard Logic ---
+        canvas.addEventListener('mousedown', () => drawing = true);
+        canvas.addEventListener('mouseup', () => { drawing = false; ctx.beginPath(); });
+        canvas.addEventListener('mousemove', draw);
+
+        function draw(e) {
+            if (!drawing) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = '#000';
+
+            ctx.lineTo(x, y);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+
+            // Send drawing coordinates to server
+            socket.emit('drawing', { roomId, x, y, drawing });
+        }
+
+        // Remote drawing receive karein
+        socket.on('drawing', (data) => {
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = '#000';
+            
+            ctx.lineTo(data.x, data.y);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(data.x, data.y);
+        });
+    </script>
+</body>
+</html>
